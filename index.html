@@ -159,7 +159,7 @@ function peach(t){
 
 /* ---------- канвасы ---------- */
 const cv  = document.getElementById('stage');
-const ctx = cv.getContext('2d');
+const ctx = cv.getContext('2d', {alpha:false});
 const roseCv = document.createElement('canvas');   // слой розы
 const roseCx = roseCv.getContext('2d');
 const glowCv = document.createElement('canvas');   // мягкое свечение (downscale)
@@ -168,9 +168,19 @@ const bgCv   = document.createElement('canvas');   // фон (пререндер
 const bgCx   = bgCv.getContext('2d');
 
 let W=0, H=0, DPR=1, CELL=7, COLS=0, ROWS=0, R=0, CX=0, CY=0;
-let atlas=null, atlasCell=0;
-let zbuf=null, zlvl=null, zch=null;
+let atlas=null, atlasCell=0, glyphPix32=null, atlasW=0;
+let zbuf=null, zlvl=null, zch=null, cellHash=null;
+let colPhys=null, rowPhys=null;
+/* буфер розы: пиксели глифов собираются в ImageData и выводятся одним блитом
+   (вместо ~5000 вызовов drawImage на кадр) */
+let bboxCv=null, bboxCx=null, bboxImg=null, bbox32=null, bboxX0=0, bboxY0=0, bboxW=0, bboxH=0;
 let lastCells=[];
+
+/* быстрый LUT для яркости^1.12 — вместо Math.pow на каждой точке лепестка */
+const gammaLut = new Float32Array(2048);
+for (let i=0;i<2048;i++) gammaLut[i] = Math.pow(i/2047, 1.12);
+const fract=x=>x-Math.floor(x);
+const hash2=(a,b)=>fract(Math.sin(a*127.1+b*311.7)*43758.5453);
 
 function buildAtlas(){
   atlasCell = Math.max(4, Math.round(CELL*DPR));
@@ -186,6 +196,47 @@ function buildAtlas(){
       a.fillText(GLYPHS[g], g*atlasCell+atlasCell/2, l*atlasCell+atlasCell/2+atlasCell*.04);
     }
   }
+  /* пиксели атласа (RGBA как uint32) — копируются в буфер кадра построчно */
+  atlasW = atlas.width;
+  glyphPix32 = new Uint32Array(a.getImageData(0,0,atlas.width,atlas.height).data.buffer);
+}
+
+/* область холста, в которую помещается роза (в физических пикселях) + кеши по сетке */
+function setupRoseLayer(){
+  cellHash = new Float32Array(COLS*ROWS);
+  for (let row=0; row<ROWS; row++){
+    for (let col=0; col<COLS; col++){
+      cellHash[row*COLS+col] = hash2(col,row);
+    }
+  }
+  colPhys = new Int32Array(COLS);
+  rowPhys = new Int32Array(ROWS);
+  for (let col=0; col<COLS; col++) colPhys[col] = Math.round(col*CELL*DPR);
+  for (let row=0; row<ROWS; row++) rowPhys[row] = Math.round(row*CELL*DPR);
+  const x0 = Math.max(0, Math.floor((CX - R*1.62)*DPR));
+  const x1 = Math.min(cv.width, Math.ceil((CX + R*1.62)*DPR));
+  const y0 = Math.max(0, Math.floor((CY - R*1.9)*DPR));
+  const y1 = Math.min(cv.height, Math.ceil((CY + R*.85)*DPR));
+  const w = Math.max(2, x1-x0), h = Math.max(2, y1-y0);
+  if (!bboxCv){ bboxCv=document.createElement('canvas'); bboxCx=bboxCv.getContext('2d'); }
+  if (bboxCv.width!==w || bboxCv.height!==h || !bboxImg){
+    bboxCv.width=w; bboxCv.height=h;
+    bboxImg = bboxCx.createImageData(w,h);
+    bbox32 = new Uint32Array(bboxImg.data.buffer);
+  }
+  bboxX0=x0; bboxY0=y0; bboxW=w; bboxH=h;
+}
+
+/* слой для рассыпания: частицы разлетаются по всему экрану, поэтому буфер во весь холст */
+let dustCv=null, dustCx=null, dustImg=null, dust32=null, dustW=0, dustH=0;
+function setupDustLayer(){
+  const w=cv.width, h=cv.height;
+  if (dustW===w && dustH===h && dustImg) return;
+  if (!dustCv){ dustCv=document.createElement('canvas'); dustCx=dustCv.getContext('2d'); }
+  dustCv.width=w; dustCv.height=h;
+  dustImg = dustCx.createImageData(w,h);
+  dust32 = new Uint32Array(dustImg.data.buffer);
+  dustW=w; dustH=h;
 }
 
 function paintBackground(){
@@ -242,6 +293,7 @@ function resize(){
   const maxCY = zoneBot - VDOWN*R;
   CY = (minCY <= maxCY) ? Math.min(maxCY, Math.max(minCY, prefCY)) : (zoneTop + zoneBot)/2;
   buildAtlas();
+  setupRoseLayer();
   paintBackground();
 }
 window.addEventListener('resize', resize);
@@ -290,8 +342,11 @@ let gyroYaw=0, gyroPitch=0, gYawT=0, gPitchT=0;
 
 /* Half-vector для бликов */
 const HV=(()=>{const x=L[0],y=L[1],z=L[2]+1,n=Math.hypot(x,y,z);return [x/n,y/n,z/n];})();
-const fract=x=>x-Math.floor(x);
-const hash2=(a,b)=>fract(Math.sin(a*127.1+b*311.7)*43758.5453);
+
+/* переиспользуемые буферы строк лепестка (без аллокаций каждый кадр) */
+const P_N = 48;
+const P_RC=new Float32Array(P_N), P_YC=new Float32Array(P_N),
+      P_SNA=new Float32Array(P_N), P_CAA=new Float32Array(P_N), P_WM=new Float32Array(P_N);
 
 function renderRose(t, spin, bloom, grow, pulse){
   roseCx.clearRect(0,0,W,H);
@@ -305,34 +360,47 @@ function renderRose(t, spin, bloom, grow, pulse){
   const th = spin + gyroYaw, al = .95 + gyroPitch;
   const ct=Math.cos(th), st=Math.sin(th), ca=Math.cos(al), sa=Math.sin(al);
   const F=3.4;
+  const Lx=L[0], Ly=L[1], Lz=L[2], Hx=HV[0], Hy=HV[1], Hz=HV[2];
+  const invCell=1/CELL, cMax=COLS-1, rMax=ROWS-1;
+  let minCol=COLS, maxCol=-1, minRow=ROWS, maxRow=-1;
 
-  /* проекция + освещение +Depth-fog + AO + блик → ячейка 0/1 */
+  /* проекция + освещение +Depth-fog + AO + блик → ячейка 0/1
+     (только быстрые операции: без Math.pow/Math.hypot/лишних вызовов) */
   const put=(x,y,z,nx,ny,nz,mul)=>{
     const x1=x*ct+z*st, z1=-x*st+z*ct;
     const y2=y*ca-z1*sa, z2=y*sa+z1*ca;
-    const nx1=nx*ct+nz*st, nz1=-nx*st+nz*ct;
-    const ny2=ny*ca-nz1*sa, nz2=ny*sa+nz1*ca;
     const p=F/(F-z2);
     const sx=CX+x1*p*scale, sy=CY-y2*p*scale;
-    const col=Math.floor(sx/CELL), row=Math.floor(sy/CELL);
-    if (col<0||col>=COLS||row<0||row>=ROWS) return;
+    if (sx<0||sy<0||sx>=W||sy>=H) return;
+    const col=(sx*invCell)|0, row=(sy*invCell)|0;
+    if (col>cMax||row>rMax) return;
     const idx=row*COLS+col;
     if (z2<=zbuf[idx]) return;
-    let d=nx1*L[0]+ny2*L[1]+nz2*L[2];
+    const nx1=nx*ct+nz*st, nz1=-nx*st+nz*ct;
+    const ny2=ny*ca-nz1*sa, nz2=ny*sa+nz1*ca;
+    let d=nx1*Lx+ny2*Ly+nz2*Lz;
     if (d<0) d=-d*.4;                                  // обратная сторона темнее
-    const sp=Math.pow(Math.max(0,nx1*HV[0]+ny2*HV[1]+nz2*HV[2]),22)*.7;
-    const fog=.5+.5*clamp((z2+1.1)/2.2,0,1);           // дальние точки гаснут
-    const rad=Math.hypot(x,z);
-    const ao=1-.25*clamp(1-rad/.55,0,1)*clamp(.6-y,0,1); // глубина бутона в тени
-    let bright=(.16+d*.75+sp)*fog*ao*mul;
-    bright=Math.pow(clamp(bright,0,1),1.12);
+    let sp=0;
+    const hd=nx1*Hx+ny2*Hy+nz2*Hz;
+    if (hd>0){ const h2=hd*hd, h4=h2*h2, h8=h4*h4; sp=h8*h8*h4*h2*.7; } // hd^22
+    let fz=(z2+1.1)*.4545455; if (fz<0) fz=0; else if (fz>1) fz=1;
+    const fog=.5+.5*fz;                                // дальние точки гаснут
+    const rad=Math.sqrt(x*x+z*z);
+    let a1=1-rad*1.8181818; if (a1<0) a1=0;            // clamp(1-rad/.55,0,1)
+    let a2=.6-y; if (a2<0) a2=0; else if (a2>1) a2=1;  // clamp(.6-y,0,1)
+    const ao=1-.25*a1*a2;                              // глубина бутона в тени
+    let br=(.16+d*.75+sp)*fog*ao*mul;
+    if (br<0) br=0; else if (br>1) br=1;
+    const bright=gammaLut[(br*2047)|0];                // clamp(br,0,1)^1.12
     zbuf[idx]=z2;
-    zlvl[idx]=Math.round(bright*(LEVELS-1));
-    const h=hash2(col,row);
-    zch[idx]=(bright+(h-.5)*.22)>.52 ? 1 : 0;          // 0 или 1 по яркости
+    zlvl[idx]=(bright*23+.5)|0;
+    zch[idx]=(bright+(cellHash[idx]-.5)*.22)>.52 ? 1 : 0; // 0 или 1 по яркости
+    if (col<minCol) minCol=col; if (col>maxCol) maxCol=col;
+    if (row<minRow) minRow=row; if (row>maxRow) maxRow=row;
   };
 
   /* ---- лепестки: филлотаксис (золотой угол), спираль бутона ---- */
+  const rc=P_RC, yc=P_YC, snA=P_SNA, caA=P_CAA, wm=P_WM;
   for (let n=0;n<PETALS;n++){
     const tt=n/PETALS;
     const phi=n*GOLDEN;
@@ -349,9 +417,6 @@ function renderRose(t, spin, bloom, grow, pulse){
     const nu=24+Math.round(16*tt), nv=18+Math.round(12*tt);
     const tint=.9+.1*((n*7)%5)/4;
 
-    const rc=new Float32Array(nu+1), yc=new Float32Array(nu+1),
-          snA=new Float32Array(nu+1), caA=new Float32Array(nu+1),
-          wm=new Float32Array(nu+1);
     const ds=Lp/nu;
     rc[0]=r0; yc[0]=y0;
     for (let iu=0;iu<=nu;iu++){
@@ -360,16 +425,20 @@ function renderRose(t, spin, bloom, grow, pulse){
       if (iu>0){ rc[iu]=rc[iu-1]+snA[iu]*ds; yc[iu]=yc[iu-1]+caA[iu]*ds; }
       wm[iu]=Wp*Math.pow(Math.sin(Math.PI*Math.pow(u,.75)),.5);
     }
+    const rcp=cp, spp=sp; // локальные копии для скорости
     for (let iu=0;iu<=nu;iu++){
       const u=iu/nu;
       const sA=snA[iu], cA=caA[iu], rr0=rc[iu], yy0=yc[iu], wmax=wm[iu];
+      const um=(.40+.60*u)*tint;
       for (let iv=0;iv<=nv;iv++){
         const v=iv/nv*2-1, w=wmax*v;
-        const rr=rr0-cup*w*w*.55;
-        const x=cp*rr-sp*w, y=yy0+cup*w*w*.5, z=sp*rr+cp*w;
+        const w2=w*w;
+        const rr=rr0-cup*w2*.55;
+        const x=rcp*rr-spp*w, y=yy0+cup*w2*.5, z=spp*rr+rcp*w;
         const K=cup*w*(1.1*sA+1.2*cA)*1.4;
-        const nx=-cp*cA+sp*K, ny=sA, nz=-sp*cA-cp*K;
-        put(x,y,z,nx,ny,nz,(.40+.60*u)*tint*(1-.7*Math.pow(Math.abs(v),3)));
+        const nx=-rcp*cA+spp*K, ny=sA, nz=-spp*cA-rcp*K;
+        const av=v<0?-v:v;
+        put(x,y,z,nx,ny,nz,um*(1-.7*av*av*av));
       }
     }
   }
@@ -419,16 +488,38 @@ function renderRose(t, spin, bloom, grow, pulse){
     }
   }
 
-  /* вывод символов */
-  for (let row=0;row<ROWS;row++){
-    for (let col=0;col<COLS;col++){
-      const idx=row*COLS+col;
-      const g=zch[idx];
-      if (g<0) continue;
-      const x=col*CELL, y=row*CELL, lvl=zlvl[idx];
-      roseCx.drawImage(atlas, g*atlasCell, lvl*atlasCell, atlasCell, atlasCell, x, y, CELL, CELL);
-      lastCells.push(x, y, g, lvl);
+  /* вывод символов: пиксели глифов копируются в ImageData розы и выводятся
+     одним блитом (быстрее, чем тысячи вызовов drawImage на кадр) */
+  if (maxCol>=0){
+    const gw=atlasCell, bw=bboxW, bh=bboxH, bx0=bboxX0, by0=bboxY0;
+    const dst=bbox32, src=glyphPix32, aw=atlasW;
+    dst.fill(0);
+    for (let row=minRow; row<=maxRow; row++){
+      const py=rowPhys[row]-by0;
+      const rowOk = py>=0 && py+gw<=bh;
+      const rowBase=row*COLS;
+      for (let col=minCol; col<=maxCol; col++){
+        const idx=rowBase+col;
+        const g=zch[idx];
+        if (g<0) continue;
+        const lvl=zlvl[idx];
+        lastCells.push(col*CELL, row*CELL, g, lvl);
+        if (!rowOk) continue;
+        const px=colPhys[col]-bx0;
+        if (px<0 || px+gw>bw) continue;
+        let si=lvl*gw*aw + g*gw;
+        let di=py*bw+px;
+        for (let yy=0; yy<gw; yy++){
+          for (let xx=0; xx<gw; xx++) dst[di+xx]=src[si+xx];
+          si+=aw; di+=bw;
+        }
+      }
     }
+    bboxCx.putImageData(bboxImg,0,0);
+    roseCx.save();
+    roseCx.setTransform(1,0,0,1,0,0);
+    roseCx.drawImage(bboxCv, bx0, by0);
+    roseCx.restore();
   }
 
   /* светящаяся серединка */
@@ -466,16 +557,31 @@ function renderDust(t, dt, k){
   k=clamp(k,0,1);
   roseCx.clearRect(0,0,W,H);
   const fade=1-ease(k);
+  setupDustLayer();
+  const draw = fade>.02;
+  const gw=atlasCell, dw=dustW, dh=dustH, src=glyphPix32, aw=atlasW, dst=dust32, dpr=DPR;
+  if (draw) dst.fill(0);
   for (const p of dust){
     p.x+=p.vx*dt; p.y+=p.vy*dt;
     p.vy+=14*dt; p.vx*=(1-.25*dt);
     p.x+=Math.sin(t*3+p.ph)*16*dt;
-    const a=fade*p.a;
-    if (a<=.02) continue;
-    roseCx.globalAlpha=a;
-    roseCx.drawImage(atlas, p.g*atlasCell, p.lvl*atlasCell, atlasCell, atlasCell, p.x, p.y, CELL, CELL);
+    if (!draw) continue;
+    const px=Math.round(p.x*dpr), py=Math.round(p.y*dpr);
+    if (px<0 || py<0 || px+gw>dw || py+gw>dh) continue;
+    let si=p.lvl*gw*aw + p.g*gw;
+    let di=py*dw+px;
+    for (let yy=0; yy<gw; yy++){
+      for (let xx=0; xx<gw; xx++) dst[di+xx]=src[si+xx];
+      si+=aw; di+=dw;
+    }
   }
-  roseCx.globalAlpha=1;
+  if (!draw) return;
+  dustCx.putImageData(dustImg,0,0);
+  roseCx.save();
+  roseCx.setTransform(1,0,0,1,0,0);
+  roseCx.globalAlpha=fade;
+  roseCx.drawImage(dustCv,0,0);
+  roseCx.restore();
 }
 
 /* ---------- музыка: цветение под трек, рассыпание в конце ---------- */
