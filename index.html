@@ -119,7 +119,7 @@
 "use strict";
 /* ============================================================
    bloom.py → js · нежно-персиковая роза из 0 и 1 (филлотаксис)
-   распускается под трек Golden Brown, в конце песни рассыпается
+   распускается под музыку, в конце песни рассыпается
    ============================================================ */
 
 /* ---------- Telegram ---------- */
@@ -752,13 +752,13 @@ const CODE = [
 '',
 'def main():',
 '    screen = Screen(title="для тебя:")',
-'    song = Music("golden-brown.mp3")',
-'    song.play()',
+'    music = Music()',
+'    music.play()',
 '    while screen.open:',
-'        if song.playing:',
-'            render(screen, song.time, song.energy)',
+'        if music.playing:',
+'            render(screen, music.time, music.energy)',
 '        else:',
-'            dissolve(screen, song.time)',
+'            dissolve(screen, music.time)',
 '        screen.flip(fps=60)',
 '',
 'if __name__ == "__main__":',
