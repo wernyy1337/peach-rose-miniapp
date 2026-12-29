@@ -460,15 +460,15 @@ function renderRose(t, spin, bloom, grow, pulse){
     }
   }
 
-  /* ---- стебель ---- */
-  for (let i=0;i<=26;i++){
-    const u=i/26;
-    const y=-.02-.70*u;
+  /* ---- стебель (чуть длиннее и заметнее, но всё ещё темнее бутона) ---- */
+  for (let i=0;i<=30;i++){
+    const u=i/30;
+    const y=-.02-.92*u;
     const x=.05*Math.sin(u*2.6)+.02*u;
     const z=.03*Math.sin(u*3.1+1);
     for (let k=0;k<6;k++){
       const a=k/6*2*Math.PI, rx=Math.cos(a)*.028, rz=Math.sin(a)*.028;
-      put(x+rx,y,z+rz, rx/.028,0,rz/.028, .56);     // стебель чуть светлее, но заметно темнее бутона
+      put(x+rx,y,z+rz, rx/.028,0,rz/.028, .84);     // в 1.5 раза ярче прежнего, но темнее бутона
     }
   }
 
