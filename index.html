@@ -82,10 +82,6 @@
     transition:opacity .45s ease, transform .45s ease;
   }
   #musicPanel.hidden{opacity:0;pointer-events:none;transform:translate(-50%,-50%) scale(.96)}
-  #musicCap{
-    font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;
-    color:rgba(255,210,179,.62);text-shadow:0 0 14px rgba(255,160,110,.25);
-  }
   #musicBtn{
     font:inherit;font-size:13px;letter-spacing:.08em;color:#ffe2cf;
     background:rgba(34,17,14,.82);border:1px solid rgba(255,190,150,.38);
@@ -106,8 +102,7 @@
 <div id="title">для тебя:</div>
 <audio id="song" src="golden-brown.mp3" preload="auto" playsinline></audio>
 <div id="musicPanel">
-  <div id="musicCap">The Stranglers — Golden Brown · slowed</div>
-  <button id="musicBtn" type="button">▶ включить музыку</button>
+  <button id="musicBtn" type="button">старт</button>
 </div>
 
 <div id="editor">
@@ -487,13 +482,16 @@ function renderDust(t, dt, k){
 const song = document.getElementById('song');
 const musicPanel = document.getElementById('musicPanel');
 const musicBtn = document.getElementById('musicBtn');
-const musicCap = document.getElementById('musicCap');
-const musicCapDefault = musicCap.textContent;
 const CLOSE_DUR = 3.4;
+const MIN_GAIN = .08;       // стартовая громкость — трек начинается едва слышно
+const FADE_IN_AT = .26;     // доля трека, за которую громкость плавно нарастает до 100%
+const OPEN_AT = .48;        // доля трека, за которую роза полностью раскрывается
+const FADE_OUT = 9;         // за сколько секунд до конца громкость плавно затухает
 
 let state='idle';                 // idle → playing → closing → ended
 let bloomLevel=0, growLevel=.22, musicEnergy=0, musicBass=0, closeStart=0;
-let audioCtx=null, analyser=null, timeData=null, audioReady=false;
+let audioCtx=null, analyser=null, gainNode=null, timeData=null, audioReady=false;
+let musicGain=0;
 let gyroAsked=false;
 
 function setPanel(show, label){
@@ -510,8 +508,9 @@ function requestGyro(){
   }
 }
 
-/* Web Audio: анализатор громкости/баса для синхронизации розы с музыкой.
-   На file:// не подключаем (иначе браузер может заглушить звук) — там работает запасная пульсация. */
+/* Web Audio: gain-узел для плавной громкости + анализатор для пульсации розы.
+   На file:// не подключаем (иначе браузер может заглушить звук) — там громкость
+   регулируется через song.volume, а пульсация идёт по таймеру. */
 function initAudioGraph(){
   if (audioReady || location.protocol === 'file:') return;
   try {
@@ -519,17 +518,26 @@ function initAudioGraph(){
     if (!AC) return;
     audioCtx = new AC();
     const src = audioCtx.createMediaElementSource(song);
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = MIN_GAIN;
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = .8;
-    src.connect(analyser);
+    src.connect(gainNode);
+    gainNode.connect(analyser);
     analyser.connect(audioCtx.destination);
     timeData = new Uint8Array(analyser.fftSize);
     audioReady = true;
   } catch(e){
     console.warn('audio analyser unavailable', e);
-    audioCtx = null; analyser = null; audioReady = false;
+    audioCtx = null; analyser = null; gainNode = null; audioReady = false;
   }
+}
+
+function applyGain(g){
+  musicGain = clamp(g, 0, 1);
+  if (gainNode) gainNode.gain.value = musicGain;
+  else { try { song.volume = musicGain; } catch(e){} }
 }
 
 function smooth(cur, target, dt, attack, release){
@@ -538,10 +546,19 @@ function smooth(cur, target, dt, attack, release){
 }
 
 function updateMusic(now, dt){
+  const dur = (isFinite(song.duration) && song.duration > 0) ? song.duration : 0;
+  const prog = dur ? clamp(song.currentTime / dur, 0, 1) : 0;
+  const rem = dur ? Math.max(0, dur - song.currentTime) : 0;
+  /* огибающая громкости: тихий старт → плавный подъём → затухание в конце трека */
+  const rise = state === 'playing' ? ease(clamp(prog / FADE_IN_AT, 0, 1)) : 0;
+  const fall = state === 'playing' ? ease(clamp(rem / FADE_OUT, 0, 1)) : 0;
+  const env = rise * fall;
+  const g = state === 'playing' ? (MIN_GAIN + (1 - MIN_GAIN) * rise) * fall : 0;
+
   let targetE = 0, targetB = 0;
   if (state === 'playing'){
     if (audioReady && analyser){
-      /* громкость по RMS-огибающей: она живая и не упирается в потолок на басах */
+      /* громкость по RMS-огибающей (после gain-узла): пульс растёт вместе с громкостью */
       analyser.getByteTimeDomainData(timeData);
       let sum = 0;
       for (let i=0;i<timeData.length;i++){
@@ -549,26 +566,24 @@ function updateMusic(now, dt){
         sum += d*d;
       }
       const rms = Math.sqrt(sum/timeData.length);
-      targetE = clamp((rms - .03) / .16, 0, 1);
-      targetB = clamp((rms - .055) / .11, 0, 1);
+      targetE = clamp((rms - .02) / .16, 0, 1);
+      targetB = clamp((rms - .04) / .12, 0, 1);
     } else {
-      /* запасная пульсация, если анализатор недоступен */
-      targetE = clamp(.46 + .22*Math.sin(now*1.35) + .12*Math.sin(now*3.7+1), 0, 1);
-      targetB = clamp(.32 + .30*Math.sin(now*2.4) + .16*Math.sin(now*5.1+.7), 0, 1);
+      /* запасная пульсация по таймеру, если анализатор недоступен */
+      targetE = env * clamp(.46 + .22*Math.sin(now*1.35) + .12*Math.sin(now*3.7+1), 0, 1);
+      targetB = env * clamp(.32 + .30*Math.sin(now*2.4) + .16*Math.sin(now*5.1+.7), 0, 1);
     }
   }
   musicEnergy = smooth(musicEnergy, targetE, dt, 9, 2.2);
   musicBass   = smooth(musicBass,   targetB, dt, 16, 3.5);
+  applyGain(g);
 
   if (state === 'playing'){
-    const dur = (isFinite(song.duration) && song.duration > 0) ? song.duration : 0;
-    const prog = dur ? clamp(song.currentTime / dur, 0, 1) : 0;
-    /* роза раскрывается по ходу песни (~к 62% трека), а громкость и бас
-       ускоряют раскрытие и заставляют лепестки мягко пульсировать */
-    const open = ease(clamp(prog / .62, 0, 1));
-    const pulse = clamp((musicBass - .18) * 1.25, 0, 1);
-    const targetBloom = clamp(.06 + .94*open*(.86 + .20*musicEnergy) + .05*pulse*open, 0, 1);
-    bloomLevel = smooth(bloomLevel, targetBloom, dt, 3.2, 3.2);
+    /* плавное равномерное раскрытие: цветок мягко распускается по ходу трека,
+       а громкость и бас добавляют лепесткам лишь лёгкую пульсацию */
+    const open = ease(clamp(prog / OPEN_AT, 0, 1));
+    const targetBloom = .06 + .94 * open;
+    bloomLevel = smooth(bloomLevel, targetBloom, dt, 5, 5);
     growLevel = .22 + .78*easeOut(bloomLevel);
   }
 }
@@ -580,6 +595,7 @@ function startSong(){
   try { song.pause(); song.currentTime = 0; } catch(e){}
   state = 'playing';
   bloomLevel = .04; growLevel = .22; musicEnergy = 0; musicBass = 0;
+  applyGain(MIN_GAIN);
   dustCaptured = false; dust.length = 0;
   roseCx.clearRect(0,0,W,H);
   setPanel(false);
@@ -587,9 +603,9 @@ function startSong(){
   if (p && p.catch) p.catch(err => {
     console.warn('не удалось запустить музыку', err);
     state = 'idle'; bloomLevel = 0;
+    applyGain(0);
     roseCx.clearRect(0,0,W,H);
-    musicCap.textContent = 'не удалось включить звук — нажми ещё раз';
-    setPanel(true, '▶ включить музыку');
+    setPanel(true, 'старт');
   });
 }
 
@@ -604,9 +620,9 @@ song.addEventListener('ended', finishSong);
 song.addEventListener('error', () => {
   if (state === 'playing'){
     state = 'idle'; bloomLevel = 0;
+    applyGain(0);
     roseCx.clearRect(0,0,W,H);
-    musicCap.textContent = 'аудио не загрузилось — проверь соединение';
-    setPanel(true, '▶ попробовать снова');
+    setPanel(true, 'старт');
   }
 });
 musicBtn.addEventListener('click', (e) => {
@@ -656,7 +672,7 @@ function frame(){
     if (k >= 1){
       state = 'ended';
       roseCx.clearRect(0,0,W,H);
-      musicCap.textContent = musicCapDefault;
+      applyGain(0);
       setPanel(true, '↻ повторить');
     }
   }
