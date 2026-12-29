@@ -1,0 +1,37 @@
+name: rose-bot
+
+# Бот @forlisa1_bot для мини-аппа «Персиковая роза».
+# Long polling в GitHub Actions: job живёт ~5 ч 50 мин (лимит GitHub — 6 ч),
+# следующий запуск по расписанию встаёт в очередь (concurrency) и стартует
+# сразу после завершения предыдущего — бот работает практически без пауз.
+
+on:
+  schedule:
+    - cron: "23 */5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rose-bot
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 356
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run bot (long polling, graceful stop before 6h limit)
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          APP_URL: ${{ vars.APP_URL || 'https://wernyy1337.github.io/peach-rose-miniapp/?v=17' }}
+          BOT_RUN_SECONDS: "21000"
+        run: python bot.py
