@@ -510,18 +510,16 @@ function frame(){
 }
 requestAnimationFrame(frame);
 
-/* ---------- интерактив: тап = расцвести заново ---------- */
+/* ---------- интерактив ----------
+   тап по экрану больше НЕ перезапускает цветение.
+   Касание нужно только один раз — запросить доступ к гироскопу на iOS. */
 let gyroAsked=false;
 cv.addEventListener('pointerdown', ()=>{
-  t0=performance.now()/1000;
-  dustCaptured=false;
-  if (tg && tg.HapticFeedback) { try{tg.HapticFeedback.impactOccurred('light');}catch(e){} }
-  if (!gyroAsked){
-    gyroAsked=true;
-    if (typeof DeviceOrientationEvent!=='undefined' &&
-        typeof DeviceOrientationEvent.requestPermission==='function'){
-      DeviceOrientationEvent.requestPermission().catch(()=>{});
-    }
+  if (gyroAsked) return;
+  gyroAsked=true;
+  if (typeof DeviceOrientationEvent!=='undefined' &&
+      typeof DeviceOrientationEvent.requestPermission==='function'){
+    DeviceOrientationEvent.requestPermission().catch(()=>{});
   }
 });
 
