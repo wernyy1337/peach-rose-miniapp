@@ -305,7 +305,7 @@ function renderRose(t, spin, bloom, grow, pulse){
 
   pulse = pulse || 0;
   if (bloom<=0.001) return;
-  const scale = R * grow * (1 + .045*clamp(pulse,0,1));
+  const scale = R * grow * (1 + .055*clamp(pulse,0,1));
 
   const th = spin + gyroYaw, al = .95 + gyroPitch;
   const ct=Math.cos(th), st=Math.sin(th), ca=Math.cos(al), sa=Math.sin(al);
@@ -493,7 +493,7 @@ const CLOSE_DUR = 3.4;
 
 let state='idle';                 // idle → playing → closing → ended
 let bloomLevel=0, growLevel=.22, musicEnergy=0, musicBass=0, closeStart=0;
-let audioCtx=null, analyser=null, freqData=null, audioReady=false;
+let audioCtx=null, analyser=null, timeData=null, audioReady=false;
 let gyroAsked=false;
 
 function setPanel(show, label){
@@ -524,7 +524,7 @@ function initAudioGraph(){
     analyser.smoothingTimeConstant = .8;
     src.connect(analyser);
     analyser.connect(audioCtx.destination);
-    freqData = new Uint8Array(analyser.frequencyBinCount);
+    timeData = new Uint8Array(analyser.fftSize);
     audioReady = true;
   } catch(e){
     console.warn('audio analyser unavailable', e);
@@ -541,16 +541,16 @@ function updateMusic(now, dt){
   let targetE = 0, targetB = 0;
   if (state === 'playing'){
     if (audioReady && analyser){
-      analyser.getByteFrequencyData(freqData);
-      const n = freqData.length;
-      const bassBins = Math.max(4, Math.round(n * .12));
-      let sum = 0, bass = 0;
-      for (let i=0;i<n;i++){
-        sum += freqData[i];
-        if (i < bassBins) bass += freqData[i];
+      /* громкость по RMS-огибающей: она живая и не упирается в потолок на басах */
+      analyser.getByteTimeDomainData(timeData);
+      let sum = 0;
+      for (let i=0;i<timeData.length;i++){
+        const d = (timeData[i]-128)/128;
+        sum += d*d;
       }
-      targetE = clamp((sum/(n*255) - .08) * 1.35, 0, 1);
-      targetB = clamp((bass/(bassBins*255) - .12) * 1.7, 0, 1);
+      const rms = Math.sqrt(sum/timeData.length);
+      targetE = clamp((rms - .03) / .16, 0, 1);
+      targetB = clamp((rms - .055) / .11, 0, 1);
     } else {
       /* запасная пульсация, если анализатор недоступен */
       targetE = clamp(.46 + .22*Math.sin(now*1.35) + .12*Math.sin(now*3.7+1), 0, 1);
