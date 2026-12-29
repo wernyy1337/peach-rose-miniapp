@@ -338,8 +338,6 @@ const easeOut=t=>{t=clamp(t,0,1);return 1-Math.pow(1-t,3);};
 /* источник света: сверху-слева-спереди */
 const L=(()=>{const x=-.4,y=.8,z=.45,n=Math.hypot(x,y,z);return [x/n,y/n,z/n];})();
 
-let gyroYaw=0, gyroPitch=0, gYawT=0, gPitchT=0;
-
 /* Half-vector для бликов */
 const HV=(()=>{const x=L[0],y=L[1],z=L[2]+1,n=Math.hypot(x,y,z);return [x/n,y/n,z/n];})();
 
@@ -357,7 +355,9 @@ function renderRose(t, spin, bloom, grow, pulse){
   if (bloom<=0.001) return;
   const scale = R * grow * (1 + .055*clamp(pulse,0,1));
 
-  const th = spin + gyroYaw, al = .95 + gyroPitch;
+  /* гироскоп не используется: наклон телефона не влияет на розу,
+     анимация такая же, как на ПК — медленное вращение и пульсация от музыки */
+  const th = spin, al = .95;
   const ct=Math.cos(th), st=Math.sin(th), ca=Math.cos(al), sa=Math.sin(al);
   const F=3.4;
   const Lx=L[0], Ly=L[1], Lz=L[2], Hx=HV[0], Hy=HV[1], Hz=HV[2];
@@ -599,20 +599,10 @@ let state='idle';                 // idle → playing → closing → ended
 let bloomLevel=0, growLevel=.22, musicEnergy=0, musicBass=0, closeStart=0;
 let audioCtx=null, analyser=null, gainNode=null, timeData=null, audioReady=false;
 let musicGain=0;
-let gyroAsked=false;
 
 function setPanel(show, label){
   musicPanel.classList.toggle('hidden', !show);
   if (label) musicBtn.textContent = label;
-}
-
-function requestGyro(){
-  if (gyroAsked) return;
-  gyroAsked = true;
-  if (typeof DeviceOrientationEvent!=='undefined' &&
-      typeof DeviceOrientationEvent.requestPermission==='function'){
-    DeviceOrientationEvent.requestPermission().catch(()=>{});
-  }
 }
 
 /* Web Audio: gain-узел для плавной громкости + анализатор для пульсации розы.
@@ -703,7 +693,6 @@ function updateMusic(now, dt){
 }
 
 function startSong(){
-  requestGyro();
   initAudioGraph();
   if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(()=>{});
   try { song.pause(); song.currentTime = 0; } catch(e){}
@@ -761,9 +750,6 @@ function frame(){
   const dt=Math.min(.05, now-prevNow); prevNow=now;
   updateMusic(now, dt);
 
-  gyroYaw  += (gYawT  - gyroYaw  )*.06;
-  gyroPitch+= (gPitchT- gyroPitch)*.06;
-
   /* фон */
   ctx.drawImage(bgCv,0,0,W,H);
 
@@ -812,15 +798,9 @@ function frame(){
 requestAnimationFrame(frame);
 
 /* ---------- интерактив ----------
-   тап по экрану НЕ перезапускает цветение: только первый касание просит доступ к гироскопу (iOS). */
-cv.addEventListener('pointerdown', () => { requestGyro(); resumeAudio(); });
-
-/* ---------- гироскоп ---------- */
-window.addEventListener('deviceorientation', (e)=>{
-  if (e.gamma==null||e.beta==null) return;
-  gYawT  = clamp(e.gamma,-45,45)/45*.35;
-  gPitchT= clamp(e.beta-50,-45,45)/45*.25;
-});
+   тап по экрану НЕ перезапускает цветение; касание лишь возобновляет звук,
+   если система его приостановила (например, после звонка или сворачивания). */
+cv.addEventListener('pointerdown', resumeAudio);
 
 /* ============================================================
    окошко bloom.py — «код», который печатается построчно
