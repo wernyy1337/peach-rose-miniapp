@@ -74,6 +74,28 @@
     font-family:inherit;
   }
   #edChip.show{opacity:1;pointer-events:auto}
+  /* ---- запуск музыки / повтор ---- */
+  #musicPanel{
+    position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);
+    display:flex;flex-direction:column;align-items:center;gap:10px;
+    text-align:center;padding:8px 12px;z-index:20;
+    transition:opacity .45s ease, transform .45s ease;
+  }
+  #musicPanel.hidden{opacity:0;pointer-events:none;transform:translate(-50%,-50%) scale(.96)}
+  #musicCap{
+    font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;
+    color:rgba(255,210,179,.62);text-shadow:0 0 14px rgba(255,160,110,.25);
+  }
+  #musicBtn{
+    font:inherit;font-size:13px;letter-spacing:.08em;color:#ffe2cf;
+    background:rgba(34,17,14,.82);border:1px solid rgba(255,190,150,.38);
+    border-radius:999px;padding:12px 24px;cursor:pointer;
+    box-shadow:0 0 28px rgba(255,150,100,.22), inset 0 0 18px rgba(255,150,100,.06);
+    backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+    transition:transform .2s ease, background .2s ease, border-color .2s ease;
+    touch-action:manipulation;
+  }
+  #musicBtn:active{transform:scale(.96);background:rgba(58,29,22,.9)}
   /* на низких экранах (ландшафт телефона) окно кода компактнее, чтобы розе хватило места */
   @media (max-height: 560px){ #code{height:92px} }
   @media (max-height: 440px){ #code{height:52px} }
@@ -82,6 +104,11 @@
 <body>
 <canvas id="stage"></canvas>
 <div id="title">для тебя:</div>
+<audio id="song" src="golden-brown.mp3" preload="auto" playsinline></audio>
+<div id="musicPanel">
+  <div id="musicCap">The Stranglers — Golden Brown · slowed</div>
+  <button id="musicBtn" type="button">▶ включить музыку</button>
+</div>
 
 <div id="editor">
   <div class="bar">
@@ -97,7 +124,7 @@
 "use strict";
 /* ============================================================
    bloom.py → js · нежно-персиковая роза из 0 и 1 (филлотаксис)
-   цикл 15 c: распускание → вращение → рассыпание → повтор
+   распускается под трек Golden Brown, в конце песни рассыпается
    ============================================================ */
 
 /* ---------- Telegram ---------- */
@@ -113,7 +140,6 @@ if (tg) {
 const GLYPHS = ['0','1'];                                    // роза из нулей и единиц
 const GOLDEN = 2.399963229728653;                            // золотой угол ≈137.5°
 const PETALS = 28;
-const LOOP = 15, BLOOM_T0 = .7, BLOOM_DUR = 4.3, DISSOLVE_T = 10.6;
 const LEVELS = 24;
 
 /* персиковая рампа: тень → свет */
@@ -272,15 +298,14 @@ const HV=(()=>{const x=L[0],y=L[1],z=L[2]+1,n=Math.hypot(x,y,z);return [x/n,y/n,
 const fract=x=>x-Math.floor(x);
 const hash2=(a,b)=>fract(Math.sin(a*127.1+b*311.7)*43758.5453);
 
-function renderRose(t, spin){
+function renderRose(t, spin, bloom, grow, pulse){
   roseCx.clearRect(0,0,W,H);
   zbuf.fill(-Infinity); zch.fill(-1);
   lastCells.length=0;
 
-  const bloom = ease((t-BLOOM_T0)/BLOOM_DUR);
-  if (bloom<=0) return;
-  const grow = .22+.78*easeOut((t-BLOOM_T0)/BLOOM_DUR);
-  const scale = R*grow;
+  pulse = pulse || 0;
+  if (bloom<=0.001) return;
+  const scale = R * grow * (1 + .045*clamp(pulse,0,1));
 
   const th = spin + gyroYaw, al = .95 + gyroPitch;
   const ct=Math.cos(th), st=Math.sin(th), ca=Math.cos(al), sa=Math.sin(al);
@@ -416,11 +441,12 @@ function renderRose(t, spin){
     const a=clamp((bloom-.35)*1.4,0,.9);
     const p=F/(F-0);
     const gx=CX, gy=CY-(.20*ca)*p*scale;
-    const rg=roseCx.createRadialGradient(gx,gy,0,gx,gy,7);
+    const rad=7*(1+.7*pulse);
+    const rg=roseCx.createRadialGradient(gx,gy,0,gx,gy,rad);
     rg.addColorStop(0,`rgba(255,233,176,${a})`);
     rg.addColorStop(1,'rgba(255,233,176,0)');
     roseCx.fillStyle=rg;
-    roseCx.beginPath(); roseCx.arc(gx,gy,7,0,Math.PI*2); roseCx.fill();
+    roseCx.beginPath(); roseCx.arc(gx,gy,rad,0,Math.PI*2); roseCx.fill();
   }
 }
 
@@ -441,8 +467,8 @@ function captureDust(){
   }
   dustCaptured=true;
 }
-function renderDust(t, dt){
-  const k=clamp((t-DISSOLVE_T)/(LOOP-DISSOLVE_T),0,1);
+function renderDust(t, dt, k){
+  k=clamp(k,0,1);
   roseCx.clearRect(0,0,W,H);
   const fade=1-ease(k);
   for (const p of dust){
@@ -457,15 +483,150 @@ function renderDust(t, dt){
   roseCx.globalAlpha=1;
 }
 
+/* ---------- музыка: цветение под трек, рассыпание в конце ---------- */
+const song = document.getElementById('song');
+const musicPanel = document.getElementById('musicPanel');
+const musicBtn = document.getElementById('musicBtn');
+const musicCap = document.getElementById('musicCap');
+const musicCapDefault = musicCap.textContent;
+const CLOSE_DUR = 3.4;
+
+let state='idle';                 // idle → playing → closing → ended
+let bloomLevel=0, growLevel=.22, musicEnergy=0, musicBass=0, closeStart=0;
+let audioCtx=null, analyser=null, freqData=null, audioReady=false;
+let gyroAsked=false;
+
+function setPanel(show, label){
+  musicPanel.classList.toggle('hidden', !show);
+  if (label) musicBtn.textContent = label;
+}
+
+function requestGyro(){
+  if (gyroAsked) return;
+  gyroAsked = true;
+  if (typeof DeviceOrientationEvent!=='undefined' &&
+      typeof DeviceOrientationEvent.requestPermission==='function'){
+    DeviceOrientationEvent.requestPermission().catch(()=>{});
+  }
+}
+
+/* Web Audio: анализатор громкости/баса для синхронизации розы с музыкой.
+   На file:// не подключаем (иначе браузер может заглушить звук) — там работает запасная пульсация. */
+function initAudioGraph(){
+  if (audioReady || location.protocol === 'file:') return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC();
+    const src = audioCtx.createMediaElementSource(song);
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = .8;
+    src.connect(analyser);
+    analyser.connect(audioCtx.destination);
+    freqData = new Uint8Array(analyser.frequencyBinCount);
+    audioReady = true;
+  } catch(e){
+    console.warn('audio analyser unavailable', e);
+    audioCtx = null; analyser = null; audioReady = false;
+  }
+}
+
+function smooth(cur, target, dt, attack, release){
+  const k = 1 - Math.exp(-dt * (target > cur ? attack : release));
+  return cur + (target - cur) * k;
+}
+
+function updateMusic(now, dt){
+  let targetE = 0, targetB = 0;
+  if (state === 'playing'){
+    if (audioReady && analyser){
+      analyser.getByteFrequencyData(freqData);
+      const n = freqData.length;
+      const bassBins = Math.max(4, Math.round(n * .12));
+      let sum = 0, bass = 0;
+      for (let i=0;i<n;i++){
+        sum += freqData[i];
+        if (i < bassBins) bass += freqData[i];
+      }
+      targetE = clamp((sum/(n*255) - .08) * 1.35, 0, 1);
+      targetB = clamp((bass/(bassBins*255) - .12) * 1.7, 0, 1);
+    } else {
+      /* запасная пульсация, если анализатор недоступен */
+      targetE = clamp(.46 + .22*Math.sin(now*1.35) + .12*Math.sin(now*3.7+1), 0, 1);
+      targetB = clamp(.32 + .30*Math.sin(now*2.4) + .16*Math.sin(now*5.1+.7), 0, 1);
+    }
+  }
+  musicEnergy = smooth(musicEnergy, targetE, dt, 9, 2.2);
+  musicBass   = smooth(musicBass,   targetB, dt, 16, 3.5);
+
+  if (state === 'playing'){
+    const dur = (isFinite(song.duration) && song.duration > 0) ? song.duration : 0;
+    const prog = dur ? clamp(song.currentTime / dur, 0, 1) : 0;
+    /* роза раскрывается по ходу песни (~к 62% трека), а громкость и бас
+       ускоряют раскрытие и заставляют лепестки мягко пульсировать */
+    const open = ease(clamp(prog / .62, 0, 1));
+    const pulse = clamp((musicBass - .18) * 1.25, 0, 1);
+    const targetBloom = clamp(.06 + .94*open*(.86 + .20*musicEnergy) + .05*pulse*open, 0, 1);
+    bloomLevel = smooth(bloomLevel, targetBloom, dt, 3.2, 3.2);
+    growLevel = .22 + .78*easeOut(bloomLevel);
+  }
+}
+
+function startSong(){
+  requestGyro();
+  initAudioGraph();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(()=>{});
+  try { song.pause(); song.currentTime = 0; } catch(e){}
+  state = 'playing';
+  bloomLevel = .04; growLevel = .22; musicEnergy = 0; musicBass = 0;
+  dustCaptured = false; dust.length = 0;
+  roseCx.clearRect(0,0,W,H);
+  setPanel(false);
+  const p = song.play();
+  if (p && p.catch) p.catch(err => {
+    console.warn('не удалось запустить музыку', err);
+    state = 'idle'; bloomLevel = 0;
+    roseCx.clearRect(0,0,W,H);
+    musicCap.textContent = 'не удалось включить звук — нажми ещё раз';
+    setPanel(true, '▶ включить музыку');
+  });
+}
+
+function finishSong(){
+  if (state !== 'playing') return;
+  state = 'closing';
+  closeStart = performance.now()/1000;
+  captureDust();          // роза рассыпается в пыль из 0 и 1
+}
+
+song.addEventListener('ended', finishSong);
+song.addEventListener('error', () => {
+  if (state === 'playing'){
+    state = 'idle'; bloomLevel = 0;
+    roseCx.clearRect(0,0,W,H);
+    musicCap.textContent = 'аудио не загрузилось — проверь соединение';
+    setPanel(true, '▶ попробовать снова');
+  }
+});
+musicBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (state === 'idle' || state === 'ended') startSong();
+  else if (state === 'closing' || state === 'playing') { /* не мешаем треку */ }
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state === 'playing' && audioCtx && audioCtx.state === 'suspended'){
+    audioCtx.resume().catch(()=>{});
+  }
+});
+
 /* ---------- главный цикл ---------- */
-let t0=performance.now()/1000, prevLoopT=0, prevNow=performance.now()/1000;
+let prevNow=performance.now()/1000;
 
 function frame(){
   const now=performance.now()/1000;
   const dt=Math.min(.05, now-prevNow); prevNow=now;
-  const t=(now-t0)%LOOP;
-  if (t<prevLoopT) dustCaptured=false;
-  prevLoopT=t;
+  updateMusic(now, dt);
 
   gyroYaw  += (gYawT  - gyroYaw  )*.06;
   gyroPitch+= (gPitchT- gyroPitch)*.06;
@@ -485,12 +646,19 @@ function frame(){
   }
   ctx.globalAlpha=1;
 
-  /* роза / рассыпание */
-  if (t<DISSOLVE_T){
-    renderRose(t, now*.25);
-  } else {
-    if (!dustCaptured) captureDust();
-    renderDust(t, dt);
+  /* роза / рассыпание / пустая сцена */
+  if (state === 'playing'){
+    const pulse = clamp((musicBass - .15) * 1.3, 0, 1);
+    renderRose(now, now*.25, bloomLevel, growLevel, pulse);
+  } else if (state === 'closing'){
+    const k = clamp((now - closeStart) / CLOSE_DUR, 0, 1);
+    renderDust(now, dt, k);
+    if (k >= 1){
+      state = 'ended';
+      roseCx.clearRect(0,0,W,H);
+      musicCap.textContent = musicCapDefault;
+      setPanel(true, '↻ повторить');
+    }
   }
 
   /* свечение: даунскейл → апскейл (мягкий bloom без фильтров) */
@@ -511,17 +679,8 @@ function frame(){
 requestAnimationFrame(frame);
 
 /* ---------- интерактив ----------
-   тап по экрану больше НЕ перезапускает цветение.
-   Касание нужно только один раз — запросить доступ к гироскопу на iOS. */
-let gyroAsked=false;
-cv.addEventListener('pointerdown', ()=>{
-  if (gyroAsked) return;
-  gyroAsked=true;
-  if (typeof DeviceOrientationEvent!=='undefined' &&
-      typeof DeviceOrientationEvent.requestPermission==='function'){
-    DeviceOrientationEvent.requestPermission().catch(()=>{});
-  }
-});
+   тап по экрану НЕ перезапускает цветение: только первый касание просит доступ к гироскопу (iOS). */
+cv.addEventListener('pointerdown', requestGyro);
 
 /* ---------- гироскоп ---------- */
 window.addEventListener('deviceorientation', (e)=>{
@@ -554,8 +713,8 @@ const CODE = [
 '    ao = 1 - 0.42 * inside_cup(p)',
 '    return (0.16 + diffuse * 0.62 + spec) * fog * ao',
 '',
-'def render(screen, t):',
-'    bloom = ease((t - 0.7) / 4.3)',
+'def render(screen, t, energy=0.5):',
+'    bloom = mix(0.06, 1.0, ease(t / 0.62)) * (0.9 + 0.2 * energy)',
 '    zbuf = [-math.inf] * (screen.cols * screen.rows)',
 '    for n in range(PETALS):',
 '        for u, v in grid(24, 16):',
@@ -577,9 +736,13 @@ const CODE = [
 '',
 'def main():',
 '    screen = Screen(title="для тебя:")',
+'    song = Music("golden-brown.mp3")',
+'    song.play()',
 '    while screen.open:',
-'        t = screen.time % 15',
-'        render(screen, t) if t < 10.6 else dissolve(screen, t)',
+'        if song.playing:',
+'            render(screen, song.time, song.energy)',
+'        else:',
+'            dissolve(screen, song.time)',
 '        screen.flip(fps=60)',
 '',
 'if __name__ == "__main__":',
