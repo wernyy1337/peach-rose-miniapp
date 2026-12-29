@@ -483,8 +483,9 @@ const song = document.getElementById('song');
 const musicPanel = document.getElementById('musicPanel');
 const musicBtn = document.getElementById('musicBtn');
 const CLOSE_DUR = 3.4;
-const MIN_GAIN = .08;       // стартовая громкость — трек начинается едва слышно
-const FADE_IN_AT = .26;     // доля трека, за которую громкость плавно нарастает до 100%
+const MIN_GAIN = .3;        // стартовая громкость — уже хорошо слышно
+const ATTACK = 1.2;         // мягкий вход в первые секунды (чтобы не было щелчка)
+const FADE_IN_AT = .22;     // доля трека, за которую громкость плавно нарастает до 100%
 const OPEN_AT = .48;        // доля трека, за которую роза полностью раскрывается
 const FADE_OUT = 9;         // за сколько секунд до конца громкость плавно затухает
 
@@ -519,7 +520,7 @@ function initAudioGraph(){
     audioCtx = new AC();
     const src = audioCtx.createMediaElementSource(song);
     gainNode = audioCtx.createGain();
-    gainNode.gain.value = MIN_GAIN;
+    gainNode.gain.value = 0;
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = .8;
@@ -536,8 +537,14 @@ function initAudioGraph(){
 
 function applyGain(g){
   musicGain = clamp(g, 0, 1);
-  if (gainNode) gainNode.gain.value = musicGain;
-  else { try { song.volume = musicGain; } catch(e){} }
+  if (gainNode){
+    /* громкостью управляет gain-узел, а сам элемент должен быть на полной громкости
+       (до создания графа запасной путь мог выставить song.volume = 0) */
+    gainNode.gain.value = musicGain;
+    try { if (song.volume !== 1) song.volume = 1; } catch(e){}
+  } else {
+    try { song.volume = musicGain; } catch(e){}
+  }
 }
 
 function smooth(cur, target, dt, attack, release){
@@ -549,11 +556,12 @@ function updateMusic(now, dt){
   const dur = (isFinite(song.duration) && song.duration > 0) ? song.duration : 0;
   const prog = dur ? clamp(song.currentTime / dur, 0, 1) : 0;
   const rem = dur ? Math.max(0, dur - song.currentTime) : 0;
-  /* огибающая громкости: тихий старт → плавный подъём → затухание в конце трека */
+  /* огибающая громкости: мягкий вход → слышимый старт и плавный подъём → затухание в конце */
   const rise = state === 'playing' ? ease(clamp(prog / FADE_IN_AT, 0, 1)) : 0;
   const fall = state === 'playing' ? ease(clamp(rem / FADE_OUT, 0, 1)) : 0;
+  const attack = state === 'playing' ? ease(clamp(song.currentTime / ATTACK, 0, 1)) : 0;
   const env = rise * fall;
-  const g = state === 'playing' ? (MIN_GAIN + (1 - MIN_GAIN) * rise) * fall : 0;
+  const g = state === 'playing' ? (MIN_GAIN + (1 - MIN_GAIN) * rise) * fall * attack : 0;
 
   let targetE = 0, targetB = 0;
   if (state === 'playing'){
@@ -591,11 +599,11 @@ function updateMusic(now, dt){
 function startSong(){
   requestGyro();
   initAudioGraph();
-  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(()=>{});
+  if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(()=>{});
   try { song.pause(); song.currentTime = 0; } catch(e){}
   state = 'playing';
   bloomLevel = .04; growLevel = .22; musicEnergy = 0; musicBass = 0;
-  applyGain(MIN_GAIN);
+  applyGain(0);
   dustCaptured = false; dust.length = 0;
   roseCx.clearRect(0,0,W,H);
   setPanel(false);
@@ -630,10 +638,13 @@ musicBtn.addEventListener('click', (e) => {
   if (state === 'idle' || state === 'ended') startSong();
   else if (state === 'closing' || state === 'playing') { /* не мешаем треку */ }
 });
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && state === 'playing' && audioCtx && audioCtx.state === 'suspended'){
+function resumeAudio(){
+  if (state === 'playing' && audioCtx && audioCtx.state !== 'running'){
     audioCtx.resume().catch(()=>{});
   }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) resumeAudio();
 });
 
 /* ---------- главный цикл ---------- */
@@ -696,7 +707,7 @@ requestAnimationFrame(frame);
 
 /* ---------- интерактив ----------
    тап по экрану НЕ перезапускает цветение: только первый касание просит доступ к гироскопу (iOS). */
-cv.addEventListener('pointerdown', requestGyro);
+cv.addEventListener('pointerdown', () => { requestGyro(); resumeAudio(); });
 
 /* ---------- гироскоп ---------- */
 window.addEventListener('deviceorientation', (e)=>{
