@@ -366,11 +366,13 @@ function renderRose(t, spin, bloom, grow, pulse){
 
   /* проекция + освещение +Depth-fog + AO + блик → ячейка 0/1
      (только быстрые операции: без Math.pow/Math.hypot/лишних вызовов) */
-  const put=(x,y,z,nx,ny,nz,mul)=>{
+  /* sc — необязательный масштаб (стебель рисуется сразу на полную длину, без grow) */
+  const put=(x,y,z,nx,ny,nz,mul,sc)=>{
     const x1=x*ct+z*st, z1=-x*st+z*ct;
     const y2=y*ca-z1*sa, z2=y*sa+z1*ca;
     const p=F/(F-z2);
-    const sx=CX+x1*p*scale, sy=CY-y2*p*scale;
+    const s=sc===undefined?scale:sc;
+    const sx=CX+x1*p*s, sy=CY-y2*p*s;
     if (sx<0||sy<0||sx>=W||sy>=H) return;
     const col=(sx*invCell)|0, row=(sy*invCell)|0;
     if (col>cMax||row>rMax) return;
@@ -460,7 +462,7 @@ function renderRose(t, spin, bloom, grow, pulse){
     }
   }
 
-  /* ---- стебель (чуть длиннее и заметнее, но всё ещё темнее бутона) ---- */
+  /* ---- стебель: сразу максимальной длины (масштаб R, без grow), заметнее и длиннее ---- */
   for (let i=0;i<=30;i++){
     const u=i/30;
     const y=-.02-.92*u;
@@ -468,7 +470,7 @@ function renderRose(t, spin, bloom, grow, pulse){
     const z=.03*Math.sin(u*3.1+1);
     for (let k=0;k<6;k++){
       const a=k/6*2*Math.PI, rx=Math.cos(a)*.028, rz=Math.sin(a)*.028;
-      put(x+rx,y,z+rz, rx/.028,0,rz/.028, .84);     // в 1.5 раза ярче прежнего, но темнее бутона
+      put(x+rx,y,z+rz, rx/.028,0,rz/.028, .84, R);  // полная длина с самого старта, ярче, но темнее бутона
     }
   }
 
