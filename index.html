@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>для тебя 🌸</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root{
+    --peach:#ffd2b3;
+    --peach-dim:#c99f8a;
+    --panel-bg:rgba(22,12,10,.94);
+    --panel-border:rgba(255,190,150,.10);
+  }
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;overflow:hidden;background:#160b09}
+  body{
+    font-family:ui-monospace,"SF Mono",Menlo,Consolas,"JetBrains Mono",monospace;
+    touch-action:none;
+    user-select:none;-webkit-user-select:none;
+  }
+  #stage{position:fixed;inset:0;display:block}
+  #title{
+    position:fixed;top:calc(env(safe-area-inset-top,0px) + 26px);left:0;right:0;
+    text-align:center;color:var(--peach);
+    font-size:15px;letter-spacing:.35em;text-indent:.35em;
+    opacity:0;animation:titleIn 1.6s ease .3s forwards;
+    text-shadow:0 0 18px rgba(255,170,120,.35);
+    pointer-events:none;z-index:5;
+  }
+  @keyframes titleIn{to{opacity:.92}}
+
+  /* ---- окошко «редактора кода» ---- */
+  #editor{
+    position:fixed;left:50%;transform:translateX(-50%);
+    bottom:calc(env(safe-area-inset-bottom,0px) + 10px);
+    width:min(94vw,520px);
+    background:var(--panel-bg);
+    border:1px solid var(--panel-border);
+    border-radius:12px;
+    box-shadow:0 12px 40px rgba(0,0,0,.55), 0 0 0 1px rgba(0,0,0,.3);
+    z-index:10;overflow:hidden;
+    backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+    transition:opacity .35s ease, transform .35s ease;
+  }
+  #editor.hidden{opacity:0;transform:translateX(-50%) translateY(24px);pointer-events:none}
+  #editor .bar{
+    display:flex;align-items:center;gap:8px;
+    padding:9px 12px;border-bottom:1px solid rgba(255,190,150,.07);
+  }
+  .dot{width:10px;height:10px;border-radius:50%}
+  .dot.r{background:#ff5f57}.dot.y{background:#febc2e}.dot.g{background:#28c840}
+  #editor .fname{flex:1;text-align:center;color:#b99a8c;font-size:11px;letter-spacing:.04em}
+  #closeEd{
+    background:none;border:none;color:#8a6f63;font-size:13px;cursor:pointer;
+    padding:2px 4px;line-height:1;font-family:inherit;
+  }
+  #code{
+    height:172px;overflow:hidden;padding:8px 0 10px;
+    font-size:10.5px;line-height:1.55;
+    color:#d9c1b3;
+    scrollbar-width:none;
+  }
+  #code::-webkit-scrollbar{display:none}
+  .cl{white-space:pre;padding:0 12px 0 10px;border-left:2px solid transparent}
+  .cl .ln{display:inline-block;width:22px;color:#5d463d;text-align:right;margin-right:10px}
+  .cl.active{background:rgba(255,180,140,.08);border-left-color:rgba(255,180,140,.55)}
+  .kw{color:#ff9e7a}.st{color:#ffd9a8}.nu{color:#f2b28c}.fn{color:#ffe9d6}.cm{color:#8a6f63;font-style:italic}
+  #edChip{
+    position:fixed;left:14px;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);
+    background:var(--panel-bg);border:1px solid var(--panel-border);
+    color:#b99a8c;font-size:10.5px;padding:7px 12px;border-radius:999px;
+    z-index:10;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .3s ease;
+    font-family:inherit;
+  }
+  #edChip.show{opacity:1;pointer-events:auto}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="title">для тебя:</div>
+
+<div id="editor">
+  <div class="bar">
+    <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+    <span class="fname">bloom.py — main()</span>
+    <button id="closeEd" aria-label="закрыть">✕</button>
+  </div>
+  <div id="code"></div>
+</div>
+<button id="edChip">bloom.py</button>
+
+<script>
+"use strict";
+/* ============================================================
+   bloom.py → js · нежно-персиковая роза из 0 и 1 (филлотаксис)
+   цикл 15 c: распускание → вращение → рассыпание → повтор
+   ============================================================ */
+
+/* ---------- Telegram ---------- */
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) {
+  tg.ready();
+  tg.expand();
+  try { tg.setHeaderColor('#160b09'); tg.setBackgroundColor('#160b09'); } catch(e){}
+  try { tg.disableVerticalSwipes(); } catch(e){}
+}
+
+/* ---------- константы «как в bloom.py» ---------- */
+const GLYPHS = ['0','1'];                                    // роза из нулей и единиц
+const GOLDEN = 2.399963229728653;                            // золотой угол ≈137.5°
+const PETALS = 28;
+const LOOP = 15, BLOOM_T0 = .7, BLOOM_DUR = 4.3, DISSOLVE_T = 10.6;
+const LEVELS = 24;
+
+/* персиковая рампа: тень → свет */
+const RAMP = [
+  [0.00,  58, 26, 20],
+  [0.25, 122, 58, 40],
+  [0.50, 214,120, 84],
+  [0.70, 255,169,128],
+  [0.85, 255,205,170],
+  [1.00, 255,240,226],
+];
+function peach(t){
+  t = Math.min(1, Math.max(0, t));
+  for (let i=1;i<RAMP.length;i++){
+    if (t <= RAMP[i][0]){
+      const a=RAMP[i-1], b=RAMP[i], k=(t-a[0])/(b[0]-a[0]);
+      return `rgb(${Math.round(a[1]+(b[1]-a[1])*k)},${Math.round(a[2]+(b[2]-a[2])*k)},${Math.round(a[3]+(b[3]-a[3])*k)})`;
+    }
+  }
+  return 'rgb(255,240,226)';
+}
+
+/* ---------- канвасы ---------- */
+const cv  = document.getElementById('stage');
+const ctx = cv.getContext('2d');
+const roseCv = document.createElement('canvas');   // слой розы
+const roseCx = roseCv.getContext('2d');
+const glowCv = document.createElement('canvas');   // мягкое свечение (downscale)
+const glowCx = glowCv.getContext('2d');
+const bgCv   = document.createElement('canvas');   // фон (пререндер)
+const bgCx   = bgCv.getContext('2d');
+
+let W=0, H=0, DPR=1, CELL=7, COLS=0, ROWS=0, R=0, CX=0, CY=0;
+let atlas=null, atlasCell=0;
+let zbuf=null, zlvl=null, zch=null;
+let lastCells=[];
+
+function buildAtlas(){
+  atlasCell = Math.max(4, Math.round(CELL*DPR));
+  atlas = document.createElement('canvas');
+  atlas.width  = atlasCell*GLYPHS.length;
+  atlas.height = atlasCell*LEVELS;
+  const a = atlas.getContext('2d');
+  a.textAlign='center'; a.textBaseline='middle';
+  a.font = `700 ${Math.round(atlasCell*1.0)}px ui-monospace,Menlo,Consolas,monospace`;
+  for (let l=0;l<LEVELS;l++){
+    a.fillStyle = peach(l/(LEVELS-1));
+    for (let g=0;g<GLYPHS.length;g++){
+      a.fillText(GLYPHS[g], g*atlasCell+atlasCell/2, l*atlasCell+atlasCell/2+atlasCell*.04);
+    }
+  }
+}
+
+function paintBackground(){
+  bgCv.width=W*DPR; bgCv.height=H*DPR;
+  const b=bgCx; b.setTransform(DPR,0,0,DPR,0,0);
+  const g=b.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#2a1216'); g.addColorStop(.45,'#1d0e0c'); g.addColorStop(1,'#130807');
+  b.fillStyle=g; b.fillRect(0,0,W,H);
+  const rg=b.createRadialGradient(CX,CY,10,CX,CY,Math.max(W,H)*.62);
+  rg.addColorStop(0,'rgba(150,70,45,.30)');
+  rg.addColorStop(.5,'rgba(110,45,32,.12)');
+  rg.addColorStop(1,'rgba(0,0,0,0)');
+  b.fillStyle=rg; b.fillRect(0,0,W,H);
+  const v=b.createRadialGradient(CX,H*.45,Math.min(W,H)*.35,CX,H*.45,Math.max(W,H)*.85);
+  v.addColorStop(0,'rgba(0,0,0,0)'); v.addColorStop(1,'rgba(8,3,3,.55)');
+  b.fillStyle=v; b.fillRect(0,0,W,H);
+}
+
+function resize(){
+  DPR = Math.min(2, window.devicePixelRatio||1);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width=W*DPR; cv.height=H*DPR;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  roseCv.width=W*DPR; roseCv.height=H*DPR;
+  roseCx.setTransform(DPR,0,0,DPR,0,0);
+  glowCv.width=Math.max(2,Math.round(W/5)); glowCv.height=Math.max(2,Math.round(H/5));
+  CELL = Math.max(2, Math.floor(Math.min(W,H)/160));
+  COLS = Math.ceil(W/CELL); ROWS = Math.ceil(H/CELL);
+  zbuf = new Float32Array(COLS*ROWS);
+  zlvl = new Uint8Array(COLS*ROWS);
+  zch  = new Int8Array(COLS*ROWS);
+  CX = W/2; CY = H*.48;
+  /* базовый размер + вписывание в свободную зону между заголовком и окном кода,
+     чтобы роза не вылезала за границы даже на низких/широких экранах */
+  const titleEl = document.getElementById('title');
+  const edEl = document.getElementById('editor');
+  const titleBottom = titleEl ? titleEl.getBoundingClientRect().bottom : 44;
+  const edTop = edEl ? edEl.offsetTop : H;               // offsetTop не зависит от transform при скрытии
+  const padTop = Math.max(10, H*.018), padBot = Math.max(8, H*.014);
+  const fitTop = (CY - titleBottom - padTop) / 1.7;      // запас вверх ~1.7R
+  const fitBot = (edTop - padBot - CY) / .65;            // запас вниз ~0.65R
+  const fitSide = (W/2 - Math.max(8, W*.02)) / 1.45;     // запас в стороны ~1.45R
+  R = Math.max(30, Math.min(Math.min(W,H)*.32, fitTop, fitBot, fitSide));
+  buildAtlas();
+  paintBackground();
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ---------- фоновые летящие лепестки ---------- */
+const speck = document.createElement('canvas');
+speck.width=speck.height=48;
+{
+  const s=speck.getContext('2d');
+  const g=s.createRadialGradient(24,24,1,24,24,22);
+  g.addColorStop(0,'rgba(255,190,150,.9)');
+  g.addColorStop(.4,'rgba(255,150,110,.35)');
+  g.addColorStop(1,'rgba(255,150,110,0)');
+  s.fillStyle=g; s.fillRect(0,0,48,48);
+}
+const ambient=[];
+for (let i=0;i<26;i++){
+  ambient.push({
+    x:Math.random(), y:Math.random(),
+    s:2+Math.random()*4.5,
+    vy:-(.008+Math.random()*.02),
+    ph:Math.random()*Math.PI*2,
+    tw:.4+Math.random()*.6
+  });
+}
+
+/* ---------- математика розы ---------- */
+const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
+const lerp=(a,b,t)=>a+(b-a)*t;
+const ease=t=>{t=clamp(t,0,1);return t*t*(3-2*t);};
+const easeOut=t=>{t=clamp(t,0,1);return 1-Math.pow(1-t,3);};
+
+/* источник света: сверху-слева-спереди */
+const L=(()=>{const x=-.4,y=.8,z=.45,n=Math.hypot(x,y,z);return [x/n,y/n,z/n];})();
+
+let gyroYaw=0, gyroPitch=0, gYawT=0, gPitchT=0;
+
+/* Half-vector для бликов */
+const HV=(()=>{const x=L[0],y=L[1],z=L[2]+1,n=Math.hypot(x,y,z);return [x/n,y/n,z/n];})();
+const fract=x=>x-Math.floor(x);
+const hash2=(a,b)=>fract(Math.sin(a*127.1+b*311.7)*43758.5453);
+
+function renderRose(t, spin){
+  roseCx.clearRect(0,0,W,H);
+  zbuf.fill(-Infinity); zch.fill(-1);
+  lastCells.length=0;
+
+  const bloom = ease((t-BLOOM_T0)/BLOOM_DUR);
+  if (bloom<=0) return;
+  const grow = .22+.78*easeOut((t-BLOOM_T0)/BLOOM_DUR);
+  const scale = R*grow;
+
+  const th = spin + gyroYaw, al = .95 + gyroPitch;
+  const ct=Math.cos(th), st=Math.sin(th), ca=Math.cos(al), sa=Math.sin(al);
+  const F=3.4;
+
+  /* проекция + освещение +Depth-fog + AO + блик → ячейка 0/1 */
+  const put=(x,y,z,nx,ny,nz,mul)=>{
+    const x1=x*ct+z*st, z1=-x*st+z*ct;
+    const y2=y*ca-z1*sa, z2=y*sa+z1*ca;
+    const nx1=nx*ct+nz*st, nz1=-nx*st+nz*ct;
+    const ny2=ny*ca-nz1*sa, nz2=ny*sa+nz1*ca;
+    const p=F/(F-z2);
+    const sx=CX+x1*p*scale, sy=CY-y2*p*scale;
+    const col=Math.floor(sx/CELL), row=Math.floor(sy/CELL);
+    if (col<0||col>=COLS||row<0||row>=ROWS) return;
+    const idx=row*COLS+col;
+    if (z2<=zbuf[idx]) return;
+    let d=nx1*L[0]+ny2*L[1]+nz2*L[2];
+    if (d<0) d=-d*.4;                                  // обратная сторона темнее
+    const sp=Math.pow(Math.max(0,nx1*HV[0]+ny2*HV[1]+nz2*HV[2]),22)*.7;
+    const fog=.5+.5*clamp((z2+1.1)/2.2,0,1);           // дальние точки гаснут
+    const rad=Math.hypot(x,z);
+    const ao=1-.25*clamp(1-rad/.55,0,1)*clamp(.6-y,0,1); // глубина бутона в тени
+    let bright=(.16+d*.75+sp)*fog*ao*mul;
+    bright=Math.pow(clamp(bright,0,1),1.12);
+    zbuf[idx]=z2;
+    zlvl[idx]=Math.round(bright*(LEVELS-1));
+    const h=hash2(col,row);
+    zch[idx]=(bright+(h-.5)*.22)>.52 ? 1 : 0;          // 0 или 1 по яркости
+  };
+
+  /* ---- лепестки: филлотаксис (золотой угол), спираль бутона ---- */
+  for (let n=0;n<PETALS;n++){
+    const tt=n/PETALS;
+    const phi=n*GOLDEN;
+    const cp=Math.cos(phi), sp=Math.sin(phi);
+    const Lp=.24+.60*Math.pow(tt,1.05);
+    const Wp=Lp*.95;
+    const bl=ease(clamp(bloom*1.5-(1-tt)*.55,0,1));    // внутренние раскрываются первыми
+    const tilt=lerp(.04,.40+.08*tt,bl);
+    const curl=lerp(1.9,.35+.08*tt,bl);
+    const reflex=lerp(.2,.9,tt);                      // кончик загибается внутрь → globe
+    const cup =lerp(3.2,2.2+.6*tt,bl);
+    const r0=.02+.10*Math.pow(tt,1.6);
+    const y0=.20-.16*tt;
+    const nu=24+Math.round(16*tt), nv=18+Math.round(12*tt);
+    const tint=.9+.1*((n*7)%5)/4;
+
+    const rc=new Float32Array(nu+1), yc=new Float32Array(nu+1),
+          snA=new Float32Array(nu+1), caA=new Float32Array(nu+1),
+          wm=new Float32Array(nu+1);
+    const ds=Lp/nu;
+    rc[0]=r0; yc[0]=y0;
+    for (let iu=0;iu<=nu;iu++){
+      const u=iu/nu, a=tilt+curl*u+reflex*Math.pow(Math.max(0,u-.55)/.45,2);
+      snA[iu]=Math.sin(a); caA[iu]=Math.cos(a);
+      if (iu>0){ rc[iu]=rc[iu-1]+snA[iu]*ds; yc[iu]=yc[iu-1]+caA[iu]*ds; }
+      wm[iu]=Wp*Math.pow(Math.sin(Math.PI*Math.pow(u,.75)),.5);
+    }
+    for (let iu=0;iu<=nu;iu++){
+      const u=iu/nu;
+      const sA=snA[iu], cA=caA[iu], rr0=rc[iu], yy0=yc[iu], wmax=wm[iu];
+      for (let iv=0;iv<=nv;iv++){
+        const v=iv/nv*2-1, w=wmax*v;
+        const rr=rr0-cup*w*w*.55;
+        const x=cp*rr-sp*w, y=yy0+cup*w*w*.5, z=sp*rr+cp*w;
+        const K=cup*w*(1.1*sA+1.2*cA)*1.4;
+        const nx=-cp*cA+sp*K, ny=sA, nz=-sp*cA-cp*K;
+        put(x,y,z,nx,ny,nz,(.40+.60*u)*tint*(1-.7*Math.pow(Math.abs(v),3)));
+      }
+    }
+  }
+
+  /* ---- чашелистики под бутоном ---- */
+  for (let s=0;s<5;s++){
+    const phi=s*GOLDEN*1.7+1.0, cp=Math.cos(phi), sp=Math.sin(phi);
+    const nu=8, nv=5, Ls=.14, ds=Ls/nu;
+    let rr=.06, yy=.02;
+    for (let iu=0;iu<=nu;iu++){
+      const u=iu/nu, a=1.6+.4*u;
+      const sA=Math.sin(a), cA=Math.cos(a);
+      if (iu>0){ rr+=sA*ds; yy+=cA*ds; }
+      const wmax=.09*Math.pow(Math.sin(Math.PI*Math.pow(u,.8)),.6);
+      for (let iv=0;iv<=nv;iv++){
+        const v=iv/nv*2-1, w=wmax*v;
+        put(cp*rr-sp*w, yy+1.2*w*w, sp*rr+cp*w, -cp*cA, sA, -sp*cA, .5*(.6+.4*u));
+      }
+    }
+  }
+
+  /* ---- стебель ---- */
+  for (let i=0;i<=26;i++){
+    const u=i/26;
+    const y=-.02-.70*u;
+    const x=.05*Math.sin(u*2.6)+.02*u;
+    const z=.03*Math.sin(u*3.1+1);
+    for (let k=0;k<6;k++){
+      const a=k/6*2*Math.PI, rx=Math.cos(a)*.028, rz=Math.sin(a)*.028;
+      put(x+rx,y,z+rz, rx/.028,0,rz/.028, .42);
+    }
+  }
+
+  /* ---- два листа ---- */
+  for (let lf=0;lf<2;lf++){
+    const base=-.38-.22*lf, phi=lf*2.4+.7, cp=Math.cos(phi), sp=Math.sin(phi);
+    for (let iu=0;iu<=8;iu++){
+      const u=iu/8, along=u*.30;
+      for (let iv=0;iv<=4;iv++){
+        const v=iv/4*2-1;
+        const wdt=Math.sin(Math.PI*u)*.12*v;
+        const x=cp*(.05+along)-sp*wdt;
+        const y=base-.12*u*u+.04*Math.sin(Math.PI*u);
+        const z=sp*(.05+along)+cp*wdt;
+        put(x,y,z, -cp*.3,1,-sp*.3, .45*(1-.3*Math.abs(v)));
+      }
+    }
+  }
+
+  /* вывод символов */
+  for (let row=0;row<ROWS;row++){
+    for (let col=0;col<COLS;col++){
+      const idx=row*COLS+col;
+      const g=zch[idx];
+      if (g<0) continue;
+      const x=col*CELL, y=row*CELL, lvl=zlvl[idx];
+      roseCx.drawImage(atlas, g*atlasCell, lvl*atlasCell, atlasCell, atlasCell, x, y, CELL, CELL);
+      lastCells.push(x, y, g, lvl);
+    }
+  }
+
+  /* светящаяся серединка */
+  if (bloom>.35){
+    const a=clamp((bloom-.35)*1.4,0,.9);
+    const p=F/(F-0);
+    const gx=CX, gy=CY-(.20*ca)*p*scale;
+    const rg=roseCx.createRadialGradient(gx,gy,0,gx,gy,7);
+    rg.addColorStop(0,`rgba(255,233,176,${a})`);
+    rg.addColorStop(1,'rgba(255,233,176,0)');
+    roseCx.fillStyle=rg;
+    roseCx.beginPath(); roseCx.arc(gx,gy,7,0,Math.PI*2); roseCx.fill();
+  }
+}
+
+/* ---------- рассыпание ---------- */
+let dust=[], dustCaptured=false;
+function captureDust(){
+  dust.length=0;
+  for (let i=0;i<lastCells.length;i+=4){
+    const x=lastCells[i], y=lastCells[i+1], g=lastCells[i+2], lvl=lastCells[i+3];
+    const dx=(x-CX)/R, dy=(y-CY)/R;
+    dust.push({
+      x, y, g, lvl,
+      vx:dx*(30+Math.random()*70)+(Math.random()-.5)*46,
+      vy:dy*24-(16+Math.random()*66),
+      ph:Math.random()*Math.PI*2,
+      a:1
+    });
+  }
+  dustCaptured=true;
+}
+function renderDust(t, dt){
+  const k=clamp((t-DISSOLVE_T)/(LOOP-DISSOLVE_T),0,1);
+  roseCx.clearRect(0,0,W,H);
+  const fade=1-ease(k);
+  for (const p of dust){
+    p.x+=p.vx*dt; p.y+=p.vy*dt;
+    p.vy+=14*dt; p.vx*=(1-.25*dt);
+    p.x+=Math.sin(t*3+p.ph)*16*dt;
+    const a=fade*p.a;
+    if (a<=.02) continue;
+    roseCx.globalAlpha=a;
+    roseCx.drawImage(atlas, p.g*atlasCell, p.lvl*atlasCell, atlasCell, atlasCell, p.x, p.y, CELL, CELL);
+  }
+  roseCx.globalAlpha=1;
+}
+
+/* ---------- главный цикл ---------- */
+let t0=performance.now()/1000, prevLoopT=0, prevNow=performance.now()/1000;
+
+function frame(){
+  const now=performance.now()/1000;
+  const dt=Math.min(.05, now-prevNow); prevNow=now;
+  const t=(now-t0)%LOOP;
+  if (t<prevLoopT) dustCaptured=false;
+  prevLoopT=t;
+
+  gyroYaw  += (gYawT  - gyroYaw  )*.06;
+  gyroPitch+= (gPitchT- gyroPitch)*.06;
+
+  /* фон */
+  ctx.drawImage(bgCv,0,0,W,H);
+
+  /* летящие лепестки */
+  for (const s of ambient){
+    s.y+=s.vy*dt*10;
+    if (s.y<-.05){ s.y=1.05; s.x=Math.random(); }
+    const x=(s.x+Math.sin(now*.5+s.ph)*.012)*W;
+    const y=s.y*H;
+    ctx.globalAlpha=s.tw*(.5+.5*Math.sin(now*1.3+s.ph));
+    const sz=s.s*4;
+    ctx.drawImage(speck,x-sz/2,y-sz/2,sz,sz);
+  }
+  ctx.globalAlpha=1;
+
+  /* роза / рассыпание */
+  if (t<DISSOLVE_T){
+    renderRose(t, now*.25);
+  } else {
+    if (!dustCaptured) captureDust();
+    renderDust(t, dt);
+  }
+
+  /* свечение: даунскейл → апскейл (мягкий bloom без фильтров) */
+  glowCx.clearRect(0,0,glowCv.width,glowCv.height);
+  glowCx.drawImage(roseCv,0,0,glowCv.width,glowCv.height);
+  ctx.drawImage(roseCv,0,0,W,H);
+  ctx.globalCompositeOperation='lighter';
+  ctx.globalAlpha=.22;
+  ctx.imageSmoothingEnabled=true;
+  ctx.drawImage(glowCv,0,0,W,H);
+  ctx.globalAlpha=.10;
+  ctx.drawImage(glowCv,-2,-2,W+4,H+4);
+  ctx.globalAlpha=1;
+  ctx.globalCompositeOperation='source-over';
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---------- интерактив: тап = расцвести заново ---------- */
+let gyroAsked=false;
+cv.addEventListener('pointerdown', ()=>{
+  t0=performance.now()/1000;
+  dustCaptured=false;
+  if (tg && tg.HapticFeedback) { try{tg.HapticFeedback.impactOccurred('light');}catch(e){} }
+  if (!gyroAsked){
+    gyroAsked=true;
+    if (typeof DeviceOrientationEvent!=='undefined' &&
+        typeof DeviceOrientationEvent.requestPermission==='function'){
+      DeviceOrientationEvent.requestPermission().catch(()=>{});
+    }
+  }
+});
+
+/* ---------- гироскоп ---------- */
+window.addEventListener('deviceorientation', (e)=>{
+  if (e.gamma==null||e.beta==null) return;
+  gYawT  = clamp(e.gamma,-45,45)/45*.35;
+  gPitchT= clamp(e.beta-50,-45,45)/45*.25;
+});
+
+/* ============================================================
+   окошко bloom.py — «код», который печатается построчно
+   ============================================================ */
+const CODE = [
+'GLYPHS = "01"',
+'GOLDEN = 2.3999632297  # золотой угол ≈ 137.5°',
+'PETALS = 28',
+'PEACH = ramp("#3a1a14", "#ffcaa8", "#fff3e8")',
+'',
+'def petal(n, u, v, bloom):',
+'    phi = n * GOLDEN',
+'    L = 0.16 + 0.62 * (n / PETALS) ** 1.05',
+'    tilt = mix(0.04, 0.22 + 0.06 * t, ease(bloom))',
+'    a = tilt + curl(n, bloom) * u + reflex * max(0, u - 0.55) ** 2',
+'    w = L * 0.66 * sin(pi * u ** 0.75) ** 0.5 * v',
+'    return rotate(phi, arc(u, a) - cup * w * w, w)',
+'',
+'def shade(p, n, view):',
+'    diffuse = max(0.0, dot(n, light))',
+'    spec = max(0.0, dot(n, half(light, view))) ** 22',
+'    fog = 0.42 + 0.58 * depth(p.z)',
+'    ao = 1 - 0.42 * inside_cup(p)',
+'    return (0.16 + diffuse * 0.62 + spec) * fog * ao',
+'',
+'def render(screen, t):',
+'    bloom = ease((t - 0.7) / 4.3)',
+'    zbuf = [-math.inf] * (screen.cols * screen.rows)',
+'    for n in range(PETALS):',
+'        for u, v in grid(24, 16):',
+'            p, nrm = petal(n, u, v, bloom)',
+'            x, y, depth = project(p, yaw=t * 0.25)',
+'            if depth > zbuf[y * cols + x]:',
+'                zbuf[y * cols + x] = depth',
+'                b = shade(p, nrm, view)',
+'                ch = "1" if b + hash(x, y) * 0.34 > 0.5 else "0"',
+'                screen.put(x, y, ch, PEACH(b))',
+'    stem(screen); leaves(screen); sepals(screen)',
+'    screen.glow(radius=5, strength=0.55)',
+'',
+'def dissolve(screen, t):',
+'    for p in screen.particles:',
+'        p.x += p.vx * dt',
+'        p.y += math.sin(t * 3 + p.phase) * 16 * dt',
+'        p.fade(1.7)',
+'',
+'def main():',
+'    screen = Screen(title="для тебя:")',
+'    while screen.open:',
+'        t = screen.time % 15',
+'        render(screen, t) if t < 10.6 else dissolve(screen, t)',
+'        screen.flip(fps=60)',
+'',
+'if __name__ == "__main__":',
+'    main()',
+];
+
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function highlight(line){
+  let s=esc(line);
+  s=s.replace(/(#.*$)|("[^"]*")|\b(def|return|for|in|if|else|while|import|from|not|and|or|None|True|False)\b|\b(\d+\.?\d*)\b|([A-Za-z_][A-Za-z_0-9]*)(?=\()/g,
+    (m,cm,st,kw,nu,fn)=>{
+      if(cm) return `<span class="cm">${cm}</span>`;
+      if(st) return `<span class="st">${st}</span>`;
+      if(kw) return `<span class="kw">${kw}</span>`;
+      if(nu) return `<span class="nu">${nu}</span>`;
+      if(fn) return `<span class="fn">${fn}</span>`;
+      return m;
+    });
+  return s;
+}
+
+const codeEl=document.getElementById('code');
+const lineEls=CODE.map((ln,i)=>{
+  const d=document.createElement('div');
+  d.className='cl';
+  d.innerHTML=`<span class="ln">${i+1}</span>${highlight(ln)||' '}`;
+  codeEl.appendChild(d);
+  return d;
+});
+
+let activeLine=0, edTimer=null;
+function stepLine(){
+  lineEls[activeLine].classList.remove('active');
+  activeLine=(activeLine+1)%lineEls.length;
+  const el=lineEls[activeLine];
+  el.classList.add('active');
+  codeEl.scrollTo({top:Math.max(0, el.offsetTop-codeEl.clientHeight*.45), behavior:'smooth'});
+}
+function startEditor(){
+  if (edTimer) return;
+  lineEls[activeLine].classList.add('active');
+  edTimer=setInterval(stepLine, 320);
+}
+function stopEditor(){
+  clearInterval(edTimer); edTimer=null;
+}
+startEditor();
+
+const editor=document.getElementById('editor');
+const chip=document.getElementById('edChip');
+document.getElementById('closeEd').addEventListener('click',(e)=>{
+  e.stopPropagation();
+  editor.classList.add('hidden');
+  chip.classList.add('show');
+  stopEditor();
+});
+chip.addEventListener('click',(e)=>{
+  e.stopPropagation();
+  editor.classList.remove('hidden');
+  chip.classList.remove('show');
+  startEditor();
+});
+</script>
+</body>
+</html>
