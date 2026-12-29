@@ -484,9 +484,9 @@ const musicPanel = document.getElementById('musicPanel');
 const musicBtn = document.getElementById('musicBtn');
 const CLOSE_DUR = 3.4;
 const MIN_GAIN = .3;        // стартовая громкость — уже хорошо слышно
-const ATTACK = 1.2;         // мягкий вход в первые секунды (чтобы не было щелчка)
-const FADE_IN_AT = .22;     // доля трека, за которую громкость плавно нарастает до 100%
-const OPEN_AT = .48;        // доля трека, за которую роза полностью раскрывается
+const ATTACK = 1;           // мягкий вход в первую секунду (чтобы не было щелчка)
+const FADE_IN_AT = .10;     // доля трека, за которую громкость плавно нарастает до 100% (~21 с)
+const OPEN_AT = .22;        // доля трека, за которую роза полностью раскрывается (~46 с)
 const FADE_OUT = 9;         // за сколько секунд до конца громкость плавно затухает
 
 let state='idle';                 // idle → playing → closing → ended
