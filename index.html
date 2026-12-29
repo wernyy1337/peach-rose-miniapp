@@ -468,7 +468,7 @@ function renderRose(t, spin, bloom, grow, pulse){
     const z=.03*Math.sin(u*3.1+1);
     for (let k=0;k<6;k++){
       const a=k/6*2*Math.PI, rx=Math.cos(a)*.028, rz=Math.sin(a)*.028;
-      put(x+rx,y,z+rz, rx/.028,0,rz/.028, .42);
+      put(x+rx,y,z+rz, rx/.028,0,rz/.028, .56);     // стебель чуть светлее, но заметно темнее бутона
     }
   }
 
@@ -522,9 +522,9 @@ function renderRose(t, spin, bloom, grow, pulse){
     roseCx.restore();
   }
 
-  /* светящаяся серединка */
-  if (bloom>.35){
-    const a=clamp((bloom-.35)*1.4,0,.9);
+  /* светящаяся точка в центре — появляется только когда бутон распустился полностью */
+  if (bloom>.96){
+    const a=clamp((bloom-.96)*25,0,.9);
     const p=F/(F-0);
     const gx=CX, gy=CY-(.20*ca)*p*scale;
     const rad=7*(1+.7*pulse);
@@ -592,7 +592,7 @@ const CLOSE_DUR = 3.4;
 const MIN_GAIN = .3;        // стартовая громкость — уже хорошо слышно
 const ATTACK = 1;           // мягкий вход в первую секунду (чтобы не было щелчка)
 const FADE_IN_AT = .10;     // доля трека, за которую громкость плавно нарастает до 100% (~21 с)
-const OPEN_AT = .12;        // доля трека, за которую роза полностью раскрывается (~25 с)
+const OPEN_AT = .07;        // доля трека, за которую роза полностью раскрывается (~15 с)
 const FADE_OUT = 9;         // за сколько секунд до конца громкость плавно затухает
 
 let state='idle';                 // idle → playing → closing → ended
